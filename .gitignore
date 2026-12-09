@@ -1,0 +1,10 @@
+# Source dataset is downloaded separately; ignore it wherever it is stored.
+online_retail_II.csv
+
+# Excel lock files created while workbooks are open.
+~$*.xls*
+
+# Operating-system metadata.
+.DS_Store
+Thumbs.db
+Desktop.ini

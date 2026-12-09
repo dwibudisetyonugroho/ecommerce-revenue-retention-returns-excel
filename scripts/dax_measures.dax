@@ -1,0 +1,347 @@
+// TABLE 1: Fact_Transactions
+
+// 01 - Gross Merchandise Sales
+Gross Merchandise Sales:=CALCULATE(
+	SUM(Fact_Transactions[Line_Amount]); 
+	Fact_Transactions[Transaction_Class] = "Valid Sale"
+)
+
+// 02 - Merchandise Returns (£)
+Merchandise Returns (£):=-CALCULATE(
+	SUM(Fact_Transactions[Line_Amount]); 
+	Fact_Transactions[Transaction_Class] = "Return / Cancellation"; 
+	Dim_Product[Is_Merchandise] = TRUE()
+)
+
+// 03 - Net Merchandise Revenue
+Net Merchandise Revenue:=[Gross Merchandise Sales] - [Merchandise Returns (£)]
+
+// 04 - Merchandise Return Rate %
+Merchandise Return Rate %:=DIVIDE([Merchandise Returns (£)]; [Gross Merchandise Sales])
+
+// 05 - Net Fees, Postage & Discounts
+Net Fees, Postage & Discounts:=CALCULATE(
+	SUM(Fact_Transactions[Line_Amount]); 
+	Fact_Transactions[Transaction_Class] = "Fee / Postage / Manual"
+)
++ CALCULATE(
+	SUM(Fact_Transactions[Line_Amount]); 
+	Fact_Transactions[Transaction_Class] = "Return / Cancellation"; 
+	Dim_Product[Is_Merchandise] = FALSE()
+)
+
+// 06 - Total Net Commercial Revenue
+Total Net Commercial Revenue:=[Net Merchandise Revenue] + [Net Fees, Postage & Discounts]
+
+// 07 - Valid Orders
+Valid Orders:=CALCULATE(
+	DISTINCTCOUNT(Fact_Transactions[Invoice]); 
+	Fact_Transactions[Transaction_Class] = "Valid Sale"
+)
+
+// 08 - Cancelled Invoices
+Cancelled Invoices:=CALCULATE(
+	DISTINCTCOUNT(Fact_Transactions[Invoice]); 
+	Fact_Transactions[Transaction_Class] = "Return / Cancellation"
+)
+
+// 09 - Units Sold
+Units Sold:=CALCULATE(
+	SUM(Fact_Transactions[Quantity]); 
+	Fact_Transactions[Transaction_Class] = "Valid Sale"
+)
+
+// 10 - Units Returned
+Units Returned:=-CALCULATE(
+	SUM(Fact_Transactions[Quantity]); 
+	Fact_Transactions[Transaction_Class] = "Return / Cancellation"; 
+	Dim_Product[Is_Merchandise] = TRUE()
+)
+
+// 11 - AOV (Gross Merchandise)
+AOV (Gross Merchandise):=DIVIDE([Gross Merchandise Sales]; [Valid Orders])
+
+// 12 - Active Registered Customers
+Active Registered Customers:=CALCULATE(
+	DISTINCTCOUNT(Fact_Transactions[Customer_Key]); 
+	Fact_Transactions[Transaction_Class] = "Valid Sale"; 
+	Dim_Customer[Customer_Type] = "Registered"
+)
+
+// 13 - Guest Revenue Share %
+Guest Revenue Share %:=DIVIDE(
+	CALCULATE(
+		[Gross Merchandise Sales]; 
+		Dim_Customer[Customer_Type] = "Guest"
+	); 
+	[Gross Merchandise Sales]
+)
+
+// 14 - Audit Total Line Amount
+Audit Total Line Amount:=SUM(Fact_Transactions[Line_Amount])
+
+// 15 - Accounting Adj Amount
+Accounting Adj Amount:=CALCULATE(
+	SUM(Fact_Transactions[Line_Amount]); 
+	Fact_Transactions[Transaction_Class] = "Accounting Adjustment"
+)
+
+// 16 - Reconciliation Check Diff
+Reconciliation Check Diff:=[Audit Total Line Amount] - ([Total Net Commercial Revenue] + [Accounting Adj Amount])
+
+// 17 - Repeat Customers
+Repeat Customers:=CALCULATE(
+	COUNTROWS(
+		FILTER(
+			VALUES(Dim_Customer[Customer_Key]); 
+			Dim_Customer[Customer_Key] <> -1 && 
+			CALCULATE(
+				DISTINCTCOUNT(Fact_Transactions[Invoice]); 
+				Fact_Transactions[Transaction_Class] = "Valid Sale"
+			) >= 2
+		)
+	)
+)
+
+// 18 - Repeat Customer Rate %
+Repeat Customer Rate %:=DIVIDE([Repeat Customers]; [Active Registered Customers])
+
+// 19 - Repeat Customer Revenue
+Repeat Customer Revenue:=SUMX(
+	FILTER(
+		VALUES(Dim_Customer[Customer_Key]); 
+		Dim_Customer[Customer_Key] <> -1 &&
+		CALCULATE(
+			DISTINCTCOUNT(Fact_Transactions[Invoice]); 
+			Fact_Transactions[Transaction_Class] = "Valid Sale"
+		) >= 2
+	); 
+	[Net Merchandise Revenue]
+)
+
+// 20 - Repeat Share of Registered Revenue %
+Repeat Share of Registered Revenue %:=DIVIDE(
+	[Repeat Customer Revenue]; 
+	CALCULATE(
+		[Net Merchandise Revenue]; 
+		Dim_Customer[Customer_Type] = "Registered"
+	)
+)
+
+// 21 - Cohort Size
+Cohort Size:=CALCULATE(
+	COUNTROWS(Dim_Customer); 
+	Dim_Customer[Customer_Type] = "Registered"; 
+	Dim_Customer[Frequency_Orders] >= 1; 
+	ALL(Dim_Calendar)
+)
+
+// 22 - Cohort Retention %
+Cohort Retention %:=IF(
+	ISBLANK([Active Registered Customers]); 
+	BLANK(); 
+	DIVIDE(
+		[Active Registered Customers]; 
+		[Cohort Size]
+	)
+)
+
+// 23 - Intl Net Merchandise Revenue
+Intl Net Merchandise Revenue:=CALCULATE(
+	[Net Merchandise Revenue]; 
+	KEEPFILTERS(Fact_Transactions[Country] <> "United Kingdom")
+)
+
+// 24 - Intl Valid Orders
+Intl Valid Orders:=CALCULATE(
+	[Valid Orders]; 
+	KEEPFILTERS(Fact_Transactions[Country] <> "United Kingdom")
+)
+
+// 25 - Fact Row Count
+Fact Row Count:=COUNTROWS(Fact_Transactions)
+
+// TABLE 2: Dim_Customer
+
+// 01 - Min Recency
+Min Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	0
+)
+
+// 02 - P20 Recency
+P20 Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	0.2
+)
+
+// 03 - P40 Recency
+P40 Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	0.4
+)
+
+// 04 - P60 Recency
+P60 Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	0.6
+)
+
+// 05 - P80 Recency
+P80 Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	0.8
+)
+
+// 06 - Max Recency
+Max Recency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Recency_Days]; 
+	1
+)
+
+// 07 - Min Frequency
+Min Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	0
+)
+
+// 08 - P20 Frequency
+P20 Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	0.2
+)
+
+// 09 - P40 Frequency
+P40 Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	0.4
+)
+
+// 10 - P60 Frequency
+P60 Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	0.6
+)
+
+// 11 - P80 Frequency
+P80 Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	0.8
+)
+
+// 12 - Max Frequency
+Max Frequency:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Frequency_Orders]; 
+	1
+)
+
+// 13 - Min Monetary
+Min Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	0
+)
+
+// 14 - P20 Monetary
+P20 Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	0.2
+)
+
+// 15 - P40 Monetary
+P40 Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	0.4
+)
+
+// 16 - P60 Monetary
+P60 Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	0.6
+)
+
+// 17 - P80 Monetary
+P80 Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	0.8
+)
+
+// 18 - Max Monetary
+Max Monetary:=PERCENTILEX.INC(
+	FILTER(
+		Dim_Customer; 
+		Dim_Customer[Frequency_Orders] >= 1
+	); 
+	Dim_Customer[Monetary_Net_Rev]; 
+	1
+)
+
+// 19 - Customer Accounts
+Customer Accounts:=COUNTROWS(Dim_Customer)

@@ -1,0 +1,177 @@
+// stg_OnlineRetail
+let
+    Source = Csv.Document(File.Contents("C:\Users\setyo\Documents\projects\in_progress\unnamed\dataset\online_retail_II.csv"),[Delimiter=",", Columns=8, Encoding=65001, QuoteStyle=QuoteStyle.None]),
+    #"Promoted Headers" = Table.PromoteHeaders(Source, [PromoteAllScalars=true]),
+    #"Changed Type" = Table.TransformColumnTypes(#"Promoted Headers",{{"Invoice", type text}, {"StockCode", type text}, {"Description", type text}, {"Country", type text}, {"Quantity", Int64.Type}}),
+    #"Changed Type with Locale" = Table.TransformColumnTypes(#"Changed Type", {{"Price", Currency.Type}}, "en-US"),
+    #"Changed Type with Locale1" = Table.TransformColumnTypes(#"Changed Type with Locale", {{"InvoiceDate", type datetime}}, "en-US"),
+    #"Changed Type with Locale2" = Table.TransformColumnTypes(#"Changed Type with Locale1", {{"Customer ID", Int64.Type}}, "en-US"),
+    #"Trimmed Text" = Table.TransformColumns(#"Changed Type with Locale2",{{"StockCode", Text.Trim, type text}}),
+    #"Uppercased Text" = Table.TransformColumns(#"Trimmed Text",{{"StockCode", Text.Upper, type text}}),
+    #"Trimmed Text1" = Table.TransformColumns(#"Uppercased Text",{{"Invoice", Text.Trim, type text}}),
+    #"Uppercased Text1" = Table.TransformColumns(#"Trimmed Text1",{{"Invoice", Text.Upper, type text}}),
+    #"Trimmed Text2" = Table.TransformColumns(#"Uppercased Text1",{{"Description", Text.Trim, type text}}),
+    #"Cleaned Text" = Table.TransformColumns(#"Trimmed Text2",{{"Description", Text.Clean, type text}}),
+    #"Replaced Value" = Table.ReplaceValue(#"Cleaned Text","",null,Replacer.ReplaceValue,{"Description"}),
+    #"Trimmed Text3" = Table.TransformColumns(#"Replaced Value",{{"Country", Text.Trim, type text}}),
+    #"Replaced Value1" = Table.ReplaceValue(#"Trimmed Text3","EIRE","Ireland",Replacer.ReplaceText,{"Country"}),
+    #"Replaced Value2" = Table.ReplaceValue(#"Replaced Value1","RSA","South Africa",Replacer.ReplaceText,{"Country"}),
+    #"Removed Duplicates" = Table.Distinct(#"Replaced Value2"),
+    #"Added Custom" = Table.AddColumn(#"Removed Duplicates", "Line_Amount", each [Quantity] * [Price]),
+    #"Changed Type1" = Table.TransformColumnTypes(#"Added Custom",{{"Line_Amount", Currency.Type}}),
+    #"Added Custom1" = Table.AddColumn(#"Changed Type1", "DateKey", each Date.From([InvoiceDate])),
+    #"Changed Type2" = Table.TransformColumnTypes(#"Added Custom1",{{"DateKey", type date}}),
+    #"Added Custom2" = Table.AddColumn(#"Changed Type2", "Customer_Key", each if [Customer ID] = null then -1 else [Customer ID]),
+    #"Changed Type3" = Table.TransformColumnTypes(#"Added Custom2",{{"Customer_Key", Int64.Type}}),
+    #"Added Custom3" = Table.AddColumn(#"Changed Type3", "Customer_Type", each if [Customer ID] = null then "Guest" else "Registered"),
+    #"Added Custom4" = Table.AddColumn(#"Added Custom3", "Is_Merchandise", each not (
+    List.Contains(
+        {"POST", "DOT", "C2", "C3", "D", "M", "S", "B", "CRUK", "ADJUST", "ADJUST2", "AMAZONFEE", "BANK CHARGES"}, 
+        [StockCode]
+    )
+    or Text.StartsWith([StockCode], "GIFT")
+    or Text.StartsWith([StockCode], "TEST")
+)),
+    #"Changed Type4" = Table.TransformColumnTypes(#"Added Custom4",{{"Is_Merchandise", type logical}, {"Customer_Type", type text}}),
+    #"Added Custom5" = Table.AddColumn(#"Changed Type4", "Transaction_Class", each if Text.StartsWith([Invoice], "A") then "Accounting Adjustment"
+else if [Price] = 0 and [Quantity] < 0 and not Text.StartsWith([Invoice], "C") then "Inventory Adjustment"
+else if [Price] = 0 then "Zero-Price Entry"
+else if Text.StartsWith([Invoice], "C") and [Quantity] < 0 then "Return / Cancellation"
+else if not [Is_Merchandise] then "Fee / Postage / Manual"
+else if [Quantity] > 0 and [Price] > 0 then "Valid Sale"
+else "Other / Review"),
+    #"Changed Type5" = Table.TransformColumnTypes(#"Added Custom5",{{"Transaction_Class", type text}})
+in
+    #"Changed Type5"
+
+// Fact_Transactions
+let
+    Source = stg_OnlineRetail,
+    #"Added Custom" = Table.AddColumn(Source, "Order_Hour", each Time.Hour([InvoiceDate])),
+    #"Changed Type" = Table.TransformColumnTypes(#"Added Custom",{{"Order_Hour", Int64.Type}}),
+    #"Removed Columns" = Table.RemoveColumns(#"Changed Type",{"Description", "Customer_Type", "Customer ID", "Is_Merchandise"}),
+    #"Removed Other Columns" = Table.SelectColumns(#"Removed Columns",{"Invoice", "StockCode", "DateKey", "Order_Hour", "Country", "Customer_Key", "Quantity", "Price", "Line_Amount", "Transaction_Class"})
+in
+    #"Removed Other Columns"
+
+// Dim_Product
+let
+    Source = stg_OnlineRetail,
+    #"Removed Other Columns" = Table.SelectColumns(Source,{"StockCode", "Description", "Is_Merchandise"}),
+    #"Grouped Rows" = Table.Group(#"Removed Other Columns", {"StockCode", "Description", "Is_Merchandise"}, {{"RowCount", each Table.RowCount(_), Int64.Type}}),
+    #"Added Custom" = Table.AddColumn(#"Grouped Rows", "Is_Valid_Desc", each [Description] <> null and [Description] <> Text.Lower([Description])),
+    #"Changed Type" = Table.TransformColumnTypes(#"Added Custom",{{"Is_Valid_Desc", type logical}}),
+    #"Sorted Rows" = Table.Sort(#"Changed Type",{{"StockCode", Order.Ascending}, {"Is_Valid_Desc", Order.Descending}, {"RowCount", Order.Descending}}),
+    Custom1 = Table.Distinct(Table.Buffer(#"Sorted Rows"), {"StockCode"}),
+    #"Replaced Value" = Table.ReplaceValue(Custom1,null,"Unknown / Unlabeled",Replacer.ReplaceValue,{"Description"}),
+    #"Removed Columns" = Table.RemoveColumns(#"Replaced Value",{"Is_Valid_Desc", "RowCount"})
+in
+    #"Removed Columns"
+
+// Dim_Customer
+let
+    Source = stg_OnlineRetail,
+    #"Removed Other Columns" = Table.SelectColumns(Source,{"Customer_Key", "Customer_Type", "Country"}),
+    #"Grouped Rows" = Table.Group(#"Removed Other Columns", {"Customer_Key", "Customer_Type", "Country"}, {{"RowCount", each Table.RowCount(_), Int64.Type}}),
+    #"Sorted Rows" = Table.Sort(#"Grouped Rows",{{"Customer_Key", Order.Ascending}, {"RowCount", Order.Descending}}),
+    Custom1 = Table.Distinct(Table.Buffer(#"Sorted Rows"), {"Customer_Key"}),
+    #"Added Custom" = Table.AddColumn(Custom1, "Custom", each if [Customer_Key] = -1 then "Mixed (Guest)" else [Country]),
+    #"Renamed Columns" = Table.RenameColumns(#"Added Custom",{{"Custom", "Primary_Country"}}),
+    #"Removed Columns" = Table.RemoveColumns(#"Renamed Columns",{"Country", "RowCount"}),
+    #"Changed Type" = Table.TransformColumnTypes(#"Removed Columns",{{"Primary_Country", type text}}),
+    #"Merged Queries" = Table.NestedJoin(#"Changed Type", {"Customer_Key"}, hlp_Customer_RFM_Stats, {"Customer_Key"}, "hlp_Customer_RFM_Stats", JoinKind.LeftOuter),
+    #"Expanded hlp_Customer_RFM_Stats" = Table.ExpandTableColumn(#"Merged Queries", "hlp_Customer_RFM_Stats", {"First_Purchase_Date", "Last_Purchase_Date", "Frequency_Orders", "Monetary_Net_Rev", "Cohort_Month", "Recency_Days"}, {"First_Purchase_Date", "Last_Purchase_Date", "Frequency_Orders", "Monetary_Net_Rev", "Cohort_Month", "Recency_Days"}),
+    #"Replaced Value" = Table.ReplaceValue(#"Expanded hlp_Customer_RFM_Stats",null,0,Replacer.ReplaceValue,{"Frequency_Orders"}),
+    #"Added Custom1" = Table.AddColumn(#"Replaced Value", "R_Score", each if [Recency_Days] = null then null
+else if [Recency_Days] <= 19 then 5
+else if [Recency_Days] <= 58 then 4
+else if [Recency_Days] <= 187 then 3
+else if [Recency_Days] <= 409 then 2
+else 1),
+    #"Changed Type1" = Table.TransformColumnTypes(#"Added Custom1",{{"R_Score", Int64.Type}}),
+    #"Added Custom2" = Table.AddColumn(#"Changed Type1", "F_Score", each if [Frequency_Orders] = 0 then null else if [Frequency_Orders] >= 9 then 5 else if [Frequency_Orders] >= 5 then 4 else if [Frequency_Orders] >= 3 then 3 else if [Frequency_Orders] = 2 then 2 else 1),
+    #"Changed Type2" = Table.TransformColumnTypes(#"Added Custom2",{{"F_Score", Int64.Type}}),
+    #"Added Custom3" = Table.AddColumn(#"Changed Type2", "M_Score", each if [Frequency_Orders] = 0 or [Monetary_Net_Rev] = null then null
+else if [Monetary_Net_Rev] > 2816.69 then 5
+else if [Monetary_Net_Rev] > 1176.19 then 4
+else if [Monetary_Net_Rev] > 588.13 then 3
+else if [Monetary_Net_Rev] > 270.48 then 2
+else 1),
+    #"Changed Type3" = Table.TransformColumnTypes(#"Added Custom3",{{"M_Score", Int64.Type}}),
+    #"Added Custom4" = Table.AddColumn(#"Changed Type3", "RFM_Segment", each if [Customer_Key] = -1 then "Guest (Unregistered)"
+else if [Frequency_Orders] = 0 then "No Valid Purchases"
+else if [R_Score] >= 4 and [F_Score] >= 4 and [M_Score] >= 4 then "Champions"
+else if [R_Score] >= 3 and [F_Score] >= 4 then "Loyal Accounts"
+else if [R_Score] >= 4 and [F_Score] <= 3 then "Recent / Promising"
+else if [R_Score] <= 2 and ([F_Score] >= 4 or [M_Score] >= 4) then "At Risk (High Value)"
+else if [R_Score] = 3 and [F_Score] <= 3 then "Need Attention"
+else "Hibernating / Lost"),
+    #"Changed Type4" = Table.TransformColumnTypes(#"Added Custom4",{{"RFM_Segment", type text}}),
+    #"Added Custom5" = Table.AddColumn(#"Changed Type4", "RFM_Segment_Sort", each if [RFM_Segment] = "Champions" then 1
+else if [RFM_Segment] = "Loyal Accounts" then 2
+else if [RFM_Segment] = "Recent / Promising" then 3
+else if [RFM_Segment] = "Need Attention" then 4
+else if [RFM_Segment] = "At Risk (High Value)" then 5
+else if [RFM_Segment] = "Hibernating / Lost" then 6
+else if [RFM_Segment] = "No Valid Purchases" then 7
+else 8),
+    #"Changed Type5" = Table.TransformColumnTypes(#"Added Custom5",{{"RFM_Segment_Sort", Int64.Type}})
+in
+    #"Changed Type5"
+
+// hlp_Customer_RFM_Stats
+let
+    Source = stg_OnlineRetail,
+    MaxSnapshotDate = List.Max(Source[DateKey]),
+    FilteredMerch = Table.SelectRows(
+        Source,
+        each [Customer_Key] <> -1
+            and (
+                [Transaction_Class] = "Valid Sale"
+                or ([Transaction_Class] = "Return / Cancellation" and [Is_Merchandise] = true)
+            )
+    ),
+    GroupedCustomer = Table.Group(
+        FilteredMerch,
+        {"Customer_Key"},
+        {
+            {"First_Purchase_Date", each List.Min(Table.SelectRows(_, each [Transaction_Class] = "Valid Sale")[DateKey]), type nullable date},
+            {"Last_Purchase_Date", each List.Max(Table.SelectRows(_, each [Transaction_Class] = "Valid Sale")[DateKey]), type nullable date},
+            {"Frequency_Orders", each List.Count(List.Distinct(Table.SelectRows(_, each [Transaction_Class] = "Valid Sale")[Invoice])), Int64.Type},
+            {"Monetary_Net_Rev", each List.Sum([Line_Amount]), type number}
+        }
+    ),
+    AddCohort = Table.AddColumn(
+        GroupedCustomer,
+        "Cohort_Month",
+        each if [First_Purchase_Date] = null then null else Date.ToText([First_Purchase_Date], "yyyy-MM"),
+        type nullable text
+    ),
+    AddRecency = Table.AddColumn(
+        AddCohort,
+        "Recency_Days",
+        each if [Last_Purchase_Date] = null then null else Duration.Days(MaxSnapshotDate - [Last_Purchase_Date]),
+        Int64.Type
+    )
+in
+    AddRecency
+
+// Dim_Calendar
+let
+    StartDate = List.Min(stg_OnlineRetail[DateKey]),
+    EndDate = List.Max(stg_OnlineRetail[DateKey]),
+    DayCount = Duration.Days(EndDate - StartDate) + 1,
+    DateList = List.Dates(StartDate, DayCount, #duration(1, 0, 0, 0)),
+    ToTable = Table.FromList(DateList, Splitter.SplitByNothing(), {"Date"}, null, ExtraValues.Error),
+    ChangedType = Table.TransformColumnTypes(ToTable, {{"Date", type date}}),
+    AddYear = Table.AddColumn(ChangedType, "Year", each Date.Year([Date]), Int64.Type),
+    AddQuarter = Table.AddColumn(AddYear, "Quarter", each "Q" & Text.From(Date.QuarterOfYear([Date])), type text),
+    AddMonthNum = Table.AddColumn(AddQuarter, "Month_Num", each Date.Month([Date]), Int64.Type),
+    AddMonthName = Table.AddColumn(AddMonthNum, "Month_Name", each Date.ToText([Date], "MMM", "en-US"), type text),
+    AddYearMonth = Table.AddColumn(AddMonthName, "Year_Month", each Date.ToText([Date], "yyyy-MM"), type text),
+    AddYMSort = Table.AddColumn(AddYearMonth, "Year_Month_Sort", each Date.Year([Date]) * 100 + Date.Month([Date]), Int64.Type),
+    AddDayNum = Table.AddColumn(AddYMSort, "Day_Num", each Date.DayOfWeek([Date], Day.Monday) + 1, Int64.Type),
+    AddDayName = Table.AddColumn(AddDayNum, "Day_Name", each Date.ToText([Date], "ddd", "en-US"), type text),
+    AddPartialFlag = Table.AddColumn(AddDayName, "Is_Partial_Month", each Date.Year([Date]) = 2011 and Date.Month([Date]) = 12, type logical)
+in
+    AddPartialFlag
